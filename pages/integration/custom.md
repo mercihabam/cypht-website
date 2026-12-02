@@ -193,3 +193,52 @@ Also account for static assets, CSS and JavaScript dependencies. Avoid loading i
 allowing Cypht styles to unintentionally override host styles. [Cypht PR #1301](https://github.com/cypht-org/cypht/pull/1301)
 added support for excluding selected JavaScript libraries from Cypht's bundle; use it where the host already supplies
 those libraries and the versions are compatible.
+
+## 6. Render within the host's permission boundary {#render_and_permissions}
+
+For server-side embedding, apply the chosen access policy before dispatching Cypht: either let Cypht authenticate the
+user, or have the host verify its user and permissions. Render the returned content inside the host's template, and
+adapt response headers and document wrappers only as needed. For a plugin or widget, keep plugin-specific state
+separate from a user's regular webmail state.
+
+Ensure every page and AJAX request is protected by the selected authentication and authorization policy, not just by
+hiding navigation links. Preserve CSRF protections, safe output handling and Cypht's request validation. Do not expose
+Cypht endpoints or configuration outside the intended access controls.
+
+## Tiki as an example {#tiki_as_an_example}
+
+Tiki is a useful real-world example of a host-owned integration, including both a full webmail page and a wiki plugin
+use case. Page-specific settings and routing are kept distinct from normal webmail.
+
+In Tiki's webmail entry point, Tiki checks its feature and permissions, initializes the integration classes and site
+configuration, creates `Hm_Dispatch`, and passes the resulting output into its template. Its AJAX controller dispatches
+requests separately, and the wiki plugin establishes page-specific settings and session prefixes. This is a useful
+implementation reference for a host with similar requirements. Browse Tiki's
+[Cypht integration code](https://gitlab.com/tikiwiki/tiki/-/tree/master/lib/cypht) for its adapters; they depend on
+Tiki APIs and should not be copied as generic Cypht code.
+
+When adapting the pattern, implement the same responsibilities with your host's APIs: identity, session ownership,
+settings persistence, cache isolation, permissions, request routing and rendering. Keep page- or widget-specific state
+separate from the user's regular webmail state when both can be used in the same host session.
+
+## 7. Test upgrades and failure cases {#test_the_integration}
+
+Before shipping, test at least the following:
+
+- A logged-in user can open Cypht, make AJAX requests and navigate without losing the host page context.
+- Two different host users cannot see each other's accounts, preferences, sessions or cached data.
+- Logout, user switching, expired sessions and permission removal prevent further access.
+- Cypht's forms and asynchronous requests retain CSRF and request-key protections.
+- Assets load correctly under the host's URL prefix and do not break host styles or JavaScript.
+- Settings can be saved, reloaded, migrated and recovered from invalid or missing stored data.
+- The integration still works after a Cypht upgrade, with no undocumented core patches.
+
+Develop these tests before enabling the integration for all users. Include an AJAX request in the first working
+prototype; a page that renders successfully but cannot complete background requests is not an integrated Cypht
+instance.
+
+## Upstream context {#upstream_context}
+
+[Issue #1909](https://github.com/cypht-org/cypht/issues/1909) tracks making Cypht easier to integrate. A
+[Dolibarr integration](https://github.com/cypht-org/dolibarr-cyphtWebmail) is another example of a host application
+exploring this integration pattern.
