@@ -52,3 +52,144 @@ An iframe is one way to display the separate Cypht application inside a host pag
 ```
 
 Configure Cypht's web server to allow the host page to display it in an iframe.
+
+## 2. Pin and load Cypht {#pin_and_load_cypht}
+
+Use a supported package or a pinned source revision, and make upgrades deliberate. Prefer Cypht's configuration and
+extension points to patches against its core files; record any unavoidable patch and remove it when an upstream
+extension point becomes available.
+
+For a PHP host, load Cypht and the host's adapter classes before creating the Cypht dispatcher. Keep integration code
+in the host application or its own package rather than editing files under Cypht's `modules/core` or `lib` directories.
+If you use Cypht's `site` module, enable it in the application configuration and use its handler/module replacement
+hooks for site-specific behavior.
+
+The request lifecycle for server-side embedding should look like this:
+
+1. Bootstrap the host and load Cypht's framework and integration adapters.
+2. Apply the chosen access policy: check the host user's identity and permissions if the host controls access, or let
+   Cypht use its own login and authentication configuration.
+3. Construct the Cypht site configuration and dispatch the request.
+4. Put the resulting output into the host template.
+5. Route subsequent Cypht form and AJAX requests through an endpoint that applies the same access policy before
+   dispatching.
+
+The following is an **illustrative controller outline**, not a drop-in script. It assumes the host owns authentication
+and access checks; if Cypht handles its own login, use the host's routing and rendering but apply Cypht's configured
+authentication instead. `$host`, `$cyphtBootstrap` and the template API are placeholders for the host framework. The
+bootstrap must define the paths/constants expected by the pinned Cypht version and load any custom adapter classes
+before `Hm_Dispatch` is created.
+
+```php
+<?php
+
+$host->requireAuthenticatedUser();
+$host->requirePermission('use_webmail');
+
+require $cyphtBootstrap;
+
+$config = new Host_Cypht_Site_Config();
+$dispatcher = new Hm_Dispatch($config);
+
+$host->render('webmail', [
+    'cypht_output' => $dispatcher->output,
+]);
+```
+
+Use the same dispatch path for background requests, not just the first HTML page. The host should return Cypht's
+response in the format expected by that request and avoid wrapping JSON/AJAX output in the normal page template.
+
+## 3. Define identity, authentication and session ownership {#identity_authentication_and_sessions}
+
+Decide which application owns login and logout. Cypht can authenticate users using its own configured authentication
+backend, including when it is embedded. Alternatively, an integration can connect Cypht to the host's authentication
+and session. Choose deliberately; embedding alone does not require the host to authenticate Cypht users.
+
+If the host supplies identity, implement an adapter that maps the host's authenticated user to Cypht's per-user state.
+Keep user identifiers stable, isolate each user's mail settings and cache, and clear Cypht state when the host user
+changes or logs out. Never pass a user's host password into browser-visible configuration.
+
+Cypht's current configuration supports custom authentication and session classes. In `config/app.php`, the relevant
+settings are `auth_type` / `auth_class` and `session_type` / `session_class`; the `modules/site/lib.php` file provides
+example custom classes. Whichever approach you choose, test concurrent requests: Cypht makes parallel AJAX requests,
+and holding a host session lock for the entire request can serialize or block them.
+
+For example, the following are **configuration entries to merge into** Cypht's `config/app.php` array when the host
+provides custom classes:
+
+```php
+return [
+    'auth_type' => 'custom',
+    'auth_class' => 'Host_Cypht_Auth',
+    'session_type' => 'custom',
+    'session_class' => 'Host_Cypht_Session',
+];
+```
+
+An authentication adapter for a host that actually validates credentials can follow Cypht's `Hm_Auth` contract:
+
+```php
+<?php
+
+class Host_Cypht_Auth extends Hm_Auth
+{
+    public function check_credentials($user, $pass)
+    {
+        return HostIdentity::verifyPassword($user, $pass);
+    }
+}
+```
+
+`HostIdentity::verifyPassword()` is a placeholder for the host's own authentication service. If the integration should
+reuse an already-authenticated host session instead of showing Cypht's login form, credential validation alone is not
+SSO: implement and test the session bridge as well. A custom session class has a larger contract than simply reading
+the host username; use Cypht's `Hm_Session` and `Hm_PHP_Session` classes in the pinned release as the implementation
+reference, including session start/end, persistence, logout and user-data behavior.
+
+## 4. Choose where settings and cache live {#settings_and_cache}
+
+Decide whether Cypht settings belong in Cypht's own storage or in the host's per-user preferences. If you store them in
+the host, implement loading, saving, deletion and migration as one adapter, and scope records to both the host user and
+the relevant Cypht installation or tenant. Preserve Cypht's expected data shape and avoid silently accepting partial
+or invalid settings.
+
+For example, a host-backed preference key should be namespaced by a stable user and integration identifier rather than
+being one global `cypht_settings` value:
+
+```text
+mail-settings:{tenant-id}:{host-user-id}
+```
+
+Treat that key as a design example, not Cypht's required storage format. The adapter must translate between the host's
+storage API and the user-configuration interface expected by the Cypht version in use. Do not store connection
+passwords in ordinary preferences; use the host's secret storage or Cypht's supported credential handling.
+
+Treat cached data as user-sensitive. Use separate cache namespaces per user and tenant, set appropriate lifetimes, and
+ensure logout or account changes cannot expose another user's cached mail data. Cypht supports a custom cache class
+through its `cache_class` configuration; check the pinned version's expected interface before implementing it.
+
+## 5. Route every request and asset correctly {#route_requests_and_assets}
+
+The host must handle the initial page request and every Cypht form and AJAX request. Check the URL generated by each
+request, including requests made after navigation, and preserve the host route and query parameters that identify the
+embedded page.
+
+For example, a host may reserve a page route and a distinct endpoint for Cypht background requests:
+
+```text
+/webmail                 host page that renders Cypht
+/webmail/cypht-request   host endpoint that dispatches Cypht requests
+```
+
+These are example routes, not built-in Cypht paths. Configure Cypht's forms and JavaScript to use routes your host
+actually handles. The background endpoint must use the same authentication approach and Cypht configuration as the
+page route.
+
+Cypht supports a configurable page query parameter through `page_param_name` (`PAGE_PARAM_NAME` in the environment),
+added by [Cypht PR #1919](https://github.com/cypht-org/cypht/pull/1919). Choose a name that does not collide with the
+host's routing parameters. Validate that behavior against the exact Cypht version you ship.
+
+Also account for static assets, CSS and JavaScript dependencies. Avoid loading incompatible duplicate libraries or
+allowing Cypht styles to unintentionally override host styles. [Cypht PR #1301](https://github.com/cypht-org/cypht/pull/1301)
+added support for excluding selected JavaScript libraries from Cypht's bundle; use it where the host already supplies
+those libraries and the versions are compatible.
