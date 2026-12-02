@@ -64,40 +64,59 @@ in the host application or its own package rather than editing files under Cypht
 If you use Cypht's `site` module, enable it in the application configuration and use its handler/module replacement
 hooks for site-specific behavior.
 
-The request lifecycle for server-side embedding should look like this:
+### Minimal server-side embedding quickstart {#server_side_embedding_quickstart}
 
-1. Bootstrap the host and load Cypht's framework and integration adapters.
-2. Apply the chosen access policy: check the host user's identity and permissions if the host controls access, or let
-   Cypht use its own login and authentication configuration.
-3. Construct the Cypht site configuration and dispatch the request.
-4. Put the resulting output into the host template.
-5. Route subsequent Cypht form and AJAX requests through an endpoint that applies the same access policy before
-   dispatching.
+This PHP example keeps authentication with Cypht's configured login and session, while the host renders Cypht inside
+its own page template. Connecting Cypht to the host's identity is optional.
 
-The following is an **illustrative controller outline**, not a drop-in script. It assumes the host owns authentication
-and access checks; if Cypht handles its own login, use the host's routing and rendering but apply Cypht's configured
-authentication instead. `$host`, `$cyphtBootstrap` and the template API are placeholders for the host framework. The
-bootstrap must define the paths/constants expected by the pinned Cypht version and load any custom adapter classes
-before `Hm_Dispatch` is created.
+1. Install and pin Cypht, including its Composer dependencies.
+2. Create a host bootstrap that loads Cypht's Composer autoloader and framework, defines Cypht's required paths and
+   constants, and loads the Cypht environment, configuration and host output adapter. The exact paths depend on where
+   Cypht is installed; follow the bootstrap sequence in Cypht's `index.php` for the version you use.
+3. Configure Cypht to send AJAX requests to an absolute URL handled by the host. Register two host routes, one for
+   the webmail page and another for Cypht's AJAX `POST` requests.
+4. Dispatch both routes with the same Cypht configuration.
+
+The following is an **integration skeleton, not a drop-in script**. The bootstrap, route registration, template API,
+output adapter and URL are host-specific:
 
 ```php
 <?php
 
-$host->requireAuthenticatedUser();
-$host->requirePermission('use_webmail');
+function makeCyphtConfig(): Hm_Site_Config_File
+{
+    $config = new Hm_Site_Config_File();
+    $config->set(
+        'custom_ajax_request_endpoint',
+        'https://app.example.test/webmail/ajax'
+    );
+    $config->set('output_class', 'Host_Cypht_Output');
+    Hm_Environment::getInstance()->define_default_constants($config);
 
-require $cyphtBootstrap;
+    return $config;
+}
 
-$config = new Host_Cypht_Site_Config();
-$dispatcher = new Hm_Dispatch($config);
+// Host GET /webmail route:
+$dispatcher = new Hm_Dispatch(makeCyphtConfig());
+return $host->render('webmail', ['cypht_output' => $dispatcher->output]);
 
-$host->render('webmail', [
-    'cypht_output' => $dispatcher->output,
-]);
+// Host POST /webmail/ajax route:
+$dispatcher = new Hm_Dispatch(makeCyphtConfig());
+return $host->response($dispatcher->output);
 ```
 
-Use the same dispatch path for background requests, not just the first HTML page. The host should return Cypht's
-response in the format expected by that request and avoid wrapping JSON/AJAX output in the normal page template.
+Replace the example URL with the public absolute URL of your AJAX route. `Host_Cypht_Output` must capture Cypht's
+response and pass its headers through the host framework; it must be loaded before dispatching. Cypht's default
+`Hm_Output_HTTP` writes directly to the response, so it cannot provide content through `$dispatcher->output` for the
+host template. Tiki's
+[`Tiki_Hm_Output_HTTP`](https://gitlab.com/tikiwiki/tiki/-/blob/master/lib/cypht/integration/Tiki_Hm_Output_HTTP.php)
+is one example of a host-specific adapter.
+
+The host's webmail template must also load Cypht's required styles, scripts and assets, and adapt Cypht's document
+wrappers rather than nesting a complete Cypht document inside the host page. Ensure the AJAX route uses the same
+bootstrap and configuration, and does not wrap its response in the host's normal page template. If the page renders but
+its controls fail, use the browser's network panel to check that requests reach the configured URL and receive Cypht
+responses.
 
 ## 3. Define identity, authentication and session ownership {#identity_authentication_and_sessions}
 
