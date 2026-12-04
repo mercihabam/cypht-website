@@ -1,12 +1,15 @@
 ---
 id: 3
-title: Integrate Cypht into your app
+title: Cypht integration blueprint
 description: "A blueprint for embedding Cypht in another application, covering packaging, authentication, sessions, storage, routing, rendering and testing."
 layout: section/integration
 format: md
 nav_prev:
   label: YunoHost
   url: /integration/yunohost
+nav_next:
+  label: Tiki integration tutorial
+  url: /integration/custom-tiki-tutorial
 ---
 
 ## Integration blueprint {#integration_blueprint}
@@ -15,8 +18,9 @@ Cypht can run as a standalone webmail application or be integrated into a host a
 displaying the interface: the host and Cypht need a clear boundary for identity, sessions, user settings, requests,
 assets and permissions.
 
-This guide walks through the decisions and implementation stages for a PHP host. The exact extension points depend on
-the Cypht version you package, so pin that version and verify its configuration before implementing an adapter.
+This guide covers the decisions and implementation stages for a PHP host. For a practical example, follow the
+[Tiki integration tutorial](/integration/custom-tiki-tutorial). The exact extension points depend on the Cypht version
+you package, so pin that version and verify its configuration before implementing an adapter.
 
 ## Plan the integration {#plan_the_integration}
 
@@ -64,59 +68,9 @@ in the host application or its own package rather than editing files under Cypht
 If you use Cypht's `site` module, enable it in the application configuration and use its handler/module replacement
 hooks for site-specific behavior.
 
-### Minimal server-side embedding quickstart {#server_side_embedding_quickstart}
-
-This PHP example keeps authentication with Cypht's configured login and session, while the host renders Cypht inside
-its own page template. Connecting Cypht to the host's identity is optional.
-
-1. Install and pin Cypht, including its Composer dependencies.
-2. Create a host bootstrap that loads Cypht's Composer autoloader and framework, defines Cypht's required paths and
-   constants, and loads the Cypht environment, configuration and host output adapter. The exact paths depend on where
-   Cypht is installed; follow the bootstrap sequence in Cypht's `index.php` for the version you use.
-3. Configure Cypht to send AJAX requests to an absolute URL handled by the host. Register two host routes, one for
-   the webmail page and another for Cypht's AJAX `POST` requests.
-4. Dispatch both routes with the same Cypht configuration.
-
-The following is an **integration skeleton, not a drop-in script**. The bootstrap, route registration, template API,
-output adapter and URL are host-specific:
-
-```php
-<?php
-
-function makeCyphtConfig(): Hm_Site_Config_File
-{
-    $config = new Hm_Site_Config_File();
-    $config->set(
-        'custom_ajax_request_endpoint',
-        'https://app.example.test/webmail/ajax'
-    );
-    $config->set('output_class', 'Host_Cypht_Output');
-    Hm_Environment::getInstance()->define_default_constants($config);
-
-    return $config;
-}
-
-// Host GET /webmail route:
-$dispatcher = new Hm_Dispatch(makeCyphtConfig());
-return $host->render('webmail', ['cypht_output' => $dispatcher->output]);
-
-// Host POST /webmail/ajax route:
-$dispatcher = new Hm_Dispatch(makeCyphtConfig());
-return $host->response($dispatcher->output);
-```
-
-Replace the example URL with the public absolute URL of your AJAX route. `Host_Cypht_Output` must capture Cypht's
-response and pass its headers through the host framework; it must be loaded before dispatching. Cypht's default
-`Hm_Output_HTTP` writes directly to the response, so it cannot provide content through `$dispatcher->output` for the
-host template. Tiki's
-[`Tiki_Hm_Output_HTTP`](https://gitlab.com/tikiwiki/tiki/-/blob/master/lib/cypht/integration/Tiki_Hm_Output_HTTP.php)
-is one example of a host-specific adapter.
-
-The host's webmail template must also load Cypht's required styles, scripts and assets, and adapt Cypht's document
-wrappers rather than nesting a complete Cypht document inside the host page. Ensure the AJAX route uses the same
-bootstrap and configuration, and does not wrap its response in the host's normal page template. If the page renders but
-its controls fail, use the browser's network panel to check that requests reach the configured URL and receive Cypht
-responses.
+For server-side embedding, the host initializes Cypht, dispatches page and AJAX requests, and renders the page output.
+Cypht's default output handler writes directly to the response; a host that needs to capture output for its template
+needs an output adapter. See the [Tiki tutorial](/integration/custom-tiki-tutorial) for a real implementation.
 
 ## 3. Define identity, authentication and session ownership {#identity_authentication_and_sessions}
 
@@ -133,17 +87,16 @@ settings are `auth_type` / `auth_class` and `session_type` / `session_class`; th
 example custom classes. Whichever approach you choose, test concurrent requests: Cypht makes parallel AJAX requests,
 and holding a host session lock for the entire request can serialize or block them.
 
-For example, the following are **configuration entries to merge into** Cypht's `config/app.php` array when the host
-provides custom classes:
+For example, configure custom classes in Cypht's `.env` file:
 
-```php
-return [
-    'auth_type' => 'custom',
-    'auth_class' => 'Host_Cypht_Auth',
-    'session_type' => 'custom',
-    'session_class' => 'Host_Cypht_Session',
-];
+```dotenv
+AUTH_TYPE=custom
+AUTH_CLASS=Host_Cypht_Auth
+SESSION_TYPE=custom
+SESSION_CLASS=Host_Cypht_Session
 ```
+
+Make sure the host loads these classes before Cypht initializes its session.
 
 An authentication adapter for a host that actually validates credentials can follow Cypht's `Hm_Auth` contract:
 
